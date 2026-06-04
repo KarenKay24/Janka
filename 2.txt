@@ -1,0 +1,743 @@
+App.config
+<?xml version="1.0" encoding="utf-8" ?>
+<configuration>
+	<connectionStrings>
+		<add name="DefaultConnection"
+			 connectionString="Server=KarenKay24;Database=ExamDB;Integrated Security=True;"
+			 providerName="System.Data.SqlClient" />
+	</connectionStrings>
+</configuration>
+Configs.cs
+using System.Drawing;
+
+namespace ExamApp
+{
+    public static class Config
+    {
+        // Для варианта В3
+        public static double DiscountThreshold = 12;                // >12% – подсветка
+        public static Color HighlightColor = Color.FromArgb(244, 164, 96); // #F4A460
+        public static Color NoStockColor = Color.LightBlue;          // нет на складе – голубой
+        public static Color AccentColor = Color.FromArgb(184, 134, 11); // #B8860B
+        public static Color SecondaryBg = Color.FromArgb(218, 165, 32);  // #DAA520
+
+        public static bool FilterByManufacturer = true;              // фильтр по производителю
+        public static bool ManufacturerIsComboBox = true;            // производитель – выпадающий список
+
+        public static string ImagesFolder = "Images";
+    }
+}
+DatabaseHelper.cs
+using System.Data;
+using System.Data.SqlClient;
+using System.Configuration;
+
+namespace ExamApp
+{
+    public static class DatabaseHelper
+    {
+        private static string connectionString = ConfigurationManager.ConnectionStrings["DefaultConnection"].ConnectionString;
+
+        public static DataTable ExecuteQuery(string sql, params SqlParameter[] parameters)
+        {
+            DataTable dt = new DataTable();
+            using (SqlConnection conn = new SqlConnection(connectionString))
+            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            {
+                if (parameters != null) cmd.Parameters.AddRange(parameters);
+                using (SqlDataAdapter da = new SqlDataAdapter(cmd))
+                    da.Fill(dt);
+            }
+            return dt;
+        }
+
+        public static int ExecuteNonQuery(string sql, params SqlParameter[] parameters)
+        {
+            using (SqlConnection conn = new SqlConnection(connectionString))
+            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            {
+                if (parameters != null) cmd.Parameters.AddRange(parameters);
+                conn.Open();
+                return cmd.ExecuteNonQuery();
+            }
+        }
+
+        public static object ExecuteScalar(string sql, params SqlParameter[] parameters)
+        {
+            using (SqlConnection conn = new SqlConnection(connectionString))
+            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            {
+                if (parameters != null) cmd.Parameters.AddRange(parameters);
+                conn.Open();
+                return cmd.ExecuteScalar();
+            }
+        }
+    }
+}
+MainForm.cs
+using System;
+using System.Data;
+using System.Data.SqlClient;
+using System.Drawing;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace ExamApp
+{
+    public partial class MainForm : Form
+    {
+        private DataTable productsTable;
+        private DataTable ordersTable;
+        private string userRole, userName;
+
+        private DataGridView dgvProducts, dgvOrders;
+        private TextBox txtSearch;
+        private ComboBox cmbSort, cmbManufacturerFilter;
+        private Button btnAddProduct, btnExit, btnAddOrder;
+        private Label lblUser;
+        private TabControl tabControl;
+
+        public MainForm(User user)
+        {
+            userRole = user.Role;
+            userName = user.FullName;
+            InitializeComponents();
+            LoadProducts();
+            if (userRole == "admin" || userRole == "manager")
+                LoadOrders();
+            SetRights();
+            ApplyStyling();
+        }
+
+        private void InitializeComponents()
+        {
+            this.Text = "СтройМатериалы - Система учёта товаров";
+            this.Size = new Size(1200, 700);
+            this.StartPosition = FormStartPosition.CenterScreen;
+
+            var topPanel = new Panel { Dock = DockStyle.Top, Height = 45 };
+            lblUser = new Label { Text = $"ФИО: {userName}", Location = new Point(10, 12), AutoSize = true };
+            btnExit = new Button { Text = "Выход", Location = new Point(200, 8), Size = new Size(80, 28) };
+            btnExit.Click += (s, e) => Application.Restart();
+            topPanel.Controls.Add(lblUser);
+            topPanel.Controls.Add(btnExit);
+
+            tabControl = new TabControl { Dock = DockStyle.Fill };
+            var tabProducts = new TabPage("Товары");
+            var tabOrders = new TabPage("Заказы");
+            tabControl.TabPages.Add(tabProducts);
+            tabControl.TabPages.Add(tabOrders);
+
+            // Товары
+            var productPanel = new Panel { Dock = DockStyle.Fill };
+            var filterPanel = new Panel { Height = 40, Dock = DockStyle.Top };
+
+            txtSearch = new TextBox { Location = new Point(10, 8), Width = 200, Font = new Font("Calibri", 9) };
+            txtSearch.TextChanged += (s, e) => ApplyFilters();
+
+            cmbSort = new ComboBox { Location = new Point(220, 8), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Calibri", 9) };
+            cmbSort.Items.AddRange(new object[] { "Без сортировки", "По цене (возр.)", "По цене (убыв.)", "По кол-ву (возр.)", "По кол-ву (убыв.)" });
+            cmbSort.SelectedIndex = 0;
+            cmbSort.SelectedIndexChanged += (s, e) => ApplyFilters();
+
+            cmbManufacturerFilter = new ComboBox { Location = new Point(380, 8), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Calibri", 9) };
+            cmbManufacturerFilter.SelectedIndexChanged += (s, e) => ApplyFilters();
+
+            filterPanel.Controls.Add(txtSearch);
+            filterPanel.Controls.Add(cmbSort);
+            filterPanel.Controls.Add(cmbManufacturerFilter);
+
+            dgvProducts = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                AllowUserToAddRows = false,
+                ReadOnly = true,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
+                Font = new Font("Calibri", 9)
+            };
+            dgvProducts.CellDoubleClick += (s, e) =>
+            {
+                if (e.RowIndex >= 0 && userRole == "admin")
+                {
+                    int id = Convert.ToInt32(dgvProducts.Rows[e.RowIndex].Cells["ProductID"].Value);
+                    OpenProductForm(id);
+                }
+            };
+
+            btnAddProduct = new Button { Text = "Добавить товар", Dock = DockStyle.Bottom, Height = 35, Font = new Font("Calibri", 9, FontStyle.Bold) };
+            btnAddProduct.Click += (s, e) => OpenProductForm(null);
+
+            productPanel.Controls.Add(dgvProducts);
+            productPanel.Controls.Add(filterPanel);
+            productPanel.Controls.Add(btnAddProduct);
+            tabProducts.Controls.Add(productPanel);
+
+            // Заказы
+            var orderPanel = new Panel { Dock = DockStyle.Fill };
+            dgvOrders = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                AllowUserToAddRows = false,
+                ReadOnly = true,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
+                Font = new Font("Calibri", 9)
+            };
+            dgvOrders.CellDoubleClick += (s, e) =>
+            {
+                if (e.RowIndex >= 0 && userRole == "admin")
+                {
+                    int id = Convert.ToInt32(dgvOrders.Rows[e.RowIndex].Cells["OrderID"].Value);
+                    OpenOrderForm(id);
+                }
+            };
+            btnAddOrder = new Button { Text = "Добавить заказ", Dock = DockStyle.Bottom, Height = 35, Font = new Font("Calibri", 9, FontStyle.Bold) };
+            btnAddOrder.Click += (s, e) => OpenOrderForm(null);
+            orderPanel.Controls.Add(dgvOrders);
+            orderPanel.Controls.Add(btnAddOrder);
+            tabOrders.Controls.Add(orderPanel);
+
+            this.Controls.Add(tabControl);
+            this.Controls.Add(topPanel);
+        }
+
+        private void LoadProducts()
+        {
+            // JOIN с Categories и Manufacturers, чтобы получить названия категорий и производителей
+            string sql = @"SELECT p.*, c.CategoryName, m.ManufacturerName 
+                           FROM Products p
+                           LEFT JOIN Categories c ON p.CategoryID = c.CategoryID
+                           LEFT JOIN Manufacturers m ON p.ManufacturerID = m.ManufacturerID";
+            productsTable = DatabaseHelper.ExecuteQuery(sql);
+            LoadManufacturersFilter();
+            ApplyFilters();
+        }
+
+        private void LoadManufacturersFilter()
+        {
+            var manufacturers = productsTable.AsEnumerable()
+                .Select(r => r["ManufacturerName"]?.ToString())
+                .Where(m => !string.IsNullOrEmpty(m))
+                .Distinct()
+                .OrderBy(m => m)
+                .ToList();
+            cmbManufacturerFilter.Items.Clear();
+            cmbManufacturerFilter.Items.Add("Все производители");
+            foreach (var m in manufacturers)
+                cmbManufacturerFilter.Items.Add(m);
+            if (cmbManufacturerFilter.Items.Count > 0)
+                cmbManufacturerFilter.SelectedIndex = 0;
+        }
+
+        private void ApplyFilters()
+        {
+            if (productsTable == null) return;
+            string search = txtSearch.Text.Trim();
+            string selectedManufacturer = cmbManufacturerFilter.SelectedItem?.ToString();
+            string sort = cmbSort.SelectedItem?.ToString();
+
+            DataTable filtered = productsTable.Clone();
+            foreach (DataRow row in productsTable.Rows)
+            {
+                bool matchSearch = string.IsNullOrEmpty(search) ||
+                    row["Name"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (row["Description"] != DBNull.Value && row["Description"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (row["ManufacturerName"] != DBNull.Value && row["ManufacturerName"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (row["CategoryName"] != DBNull.Value && row["CategoryName"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (!matchSearch) continue;
+
+                if (selectedManufacturer != "Все производители")
+                {
+                    string manufacturer = row["ManufacturerName"]?.ToString();
+                    if (manufacturer != selectedManufacturer) continue;
+                }
+
+                filtered.ImportRow(row);
+            }
+
+            if (sort != "Без сортировки")
+            {
+                string col = sort.Contains("цене") ? "Price" : "QuantityInStock";
+                string dir = sort.Contains("возр") ? "ASC" : "DESC";
+                filtered.DefaultView.Sort = col + " " + dir;
+            }
+
+            dgvProducts.DataSource = filtered.DefaultView;
+            ColorRows();
+        }
+
+        private void ColorRows()
+        {
+            foreach (DataGridViewRow row in dgvProducts.Rows)
+            {
+                if (row.IsNewRow) continue;
+                int stock = Convert.ToInt32(row.Cells["QuantityInStock"].Value);
+                double discount = Convert.ToDouble(row.Cells["Discount"].Value);
+                decimal price = Convert.ToDecimal(row.Cells["Price"].Value);
+
+                if (stock == 0)
+                    row.DefaultCellStyle.BackColor = Config.NoStockColor;
+                else if (discount > Config.DiscountThreshold)
+                    row.DefaultCellStyle.BackColor = Config.HighlightColor;
+
+                if (discount > 0)
+                {
+                    var cell = row.Cells["Price"];
+                    cell.Style.Font = new Font(cell.InheritedStyle.Font, FontStyle.Strikeout);
+                    cell.Style.ForeColor = Color.Red;
+
+                    if (!dgvProducts.Columns.Contains("FinalPrice"))
+                        dgvProducts.Columns.Add("FinalPrice", "Цена со скидкой");
+
+                    decimal finalPrice = price * (1 - (decimal)(discount / 100));
+                    row.Cells["FinalPrice"].Value = finalPrice.ToString("F2");
+                }
+            }
+        }
+
+        private void OpenProductForm(int? productId)
+        {
+            var form = new ProductEditForm(productId);
+            form.ShowDialog();
+            LoadProducts();
+        }
+
+        private void LoadOrders()
+        {
+            string sql = "SELECT * FROM Orders";
+            ordersTable = DatabaseHelper.ExecuteQuery(sql);
+            dgvOrders.DataSource = ordersTable.DefaultView;
+        }
+
+        private void OpenOrderForm(int? orderId)
+        {
+            var form = new OrderEditForm(orderId);
+            form.ShowDialog();
+            LoadOrders();
+        }
+
+        private void SetRights()
+        {
+            if (userRole == "guest" || userRole == "client")
+            {
+                if (tabControl.TabPages.Count > 1)
+                    tabControl.TabPages.RemoveAt(1);
+                btnAddProduct.Visible = false;
+                txtSearch.Enabled = false;
+                cmbSort.Enabled = false;
+                cmbManufacturerFilter.Enabled = false;
+            }
+            if (userRole == "manager")
+            {
+                btnAddProduct.Visible = false;
+                btnAddOrder.Visible = false;
+                dgvProducts.ReadOnly = true;
+                dgvOrders.ReadOnly = true;
+            }
+            if (userRole == "admin")
+            {
+                btnAddProduct.Visible = true;
+                btnAddOrder.Visible = true;
+            }
+        }
+
+        private void ApplyStyling()
+        {
+            this.Font = new Font("Calibri", 9);
+            this.BackColor = Color.White;
+        }
+    }
+}
+Models.cs
+namespace ExamApp
+{
+    public class User
+    {
+        public int UserID { get; set; }
+        public string FullName { get; set; }
+        public string Login { get; set; }
+        public string Password { get; set; }
+        public string Role { get; set; }
+    }
+
+    public class Product
+    {
+        public int ProductID { get; set; }
+        public string Name { get; set; }
+        public string Description { get; set; }
+        public string Manufacturer { get; set; }
+        public int? ManufacturerID { get; set; }
+        public decimal Price { get; set; }
+        public string Unit { get; set; }
+        public int QuantityInStock { get; set; }
+        public double Discount { get; set; }
+        public int? CategoryID { get; set; }
+        public int? SupplierID { get; set; }
+        public string ImagePath { get; set; }
+        public string CategoryName { get; set; }
+        public string SupplierName { get; set; }
+    }
+
+    public class Order
+    {
+        public int OrderID { get; set; }
+        public string OrderNumber { get; set; }
+        public string Status { get; set; }
+        public string PickupAddress { get; set; }
+        public string OrderDate { get; set; }
+        public string IssueDate { get; set; }
+    }
+}
+OrderEditForm.cs
+using System;
+using System.Data.SqlClient;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace ExamApp
+{
+    public class OrderEditForm : Form
+    {
+        private int? orderId;
+        private TextBox txtOrderNumber, txtPickupAddress;
+        private ComboBox cmbStatus;
+        private DateTimePicker dtpOrderDate, dtpIssueDate;
+        private Button btnSave;
+
+        public OrderEditForm(int? id)
+        {
+            orderId = id;
+            Text = id == null ? "Добавление заказа" : "Редактирование заказа";
+            Size = new Size(450, 320);
+            StartPosition = FormStartPosition.CenterParent;
+            LoadData();
+        }
+
+        private void LoadData()
+        {
+            txtOrderNumber = new TextBox { Location = new Point(150, 30), Width = 200 };
+            cmbStatus = new ComboBox { Location = new Point(150, 60), Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbStatus.Items.AddRange(new object[] { "Новый", "В обработке", "Выдан", "Отменён", "Завершен" });
+            txtPickupAddress = new TextBox { Location = new Point(150, 90), Width = 250 };
+            dtpOrderDate = new DateTimePicker { Location = new Point(150, 120), Width = 200 };
+            dtpIssueDate = new DateTimePicker { Location = new Point(150, 150), Width = 200 };
+            btnSave = new Button { Text = "Сохранить", Location = new Point(150, 200), Size = new Size(100, 30) };
+            btnSave.Click += BtnSave_Click;
+
+            Controls.AddRange(new Control[] {
+                new Label { Text = "Номер заказа:", Location = new Point(30, 33) },
+                new Label { Text = "Статус:", Location = new Point(30, 63) },
+                new Label { Text = "Адрес ПВЗ:", Location = new Point(30, 93) },
+                new Label { Text = "Дата заказа:", Location = new Point(30, 123) },
+                new Label { Text = "Дата выдачи:", Location = new Point(30, 153) },
+                txtOrderNumber, cmbStatus, txtPickupAddress, dtpOrderDate, dtpIssueDate, btnSave
+            });
+
+            if (orderId.HasValue)
+            {
+                var dt = DatabaseHelper.ExecuteQuery("SELECT * FROM Orders WHERE OrderID=@id", new SqlParameter("@id", orderId));
+                if (dt.Rows.Count > 0)
+                {
+                    var row = dt.Rows[0];
+                    txtOrderNumber.Text = row["OrderNumber"].ToString();
+                    cmbStatus.SelectedItem = row["Status"].ToString();
+                    txtPickupAddress.Text = row["PickupAddress"].ToString();
+                    dtpOrderDate.Value = DateTime.Parse(row["OrderDate"].ToString());
+                    if (row["IssueDate"] != DBNull.Value)
+                        dtpIssueDate.Value = DateTime.Parse(row["IssueDate"].ToString());
+                }
+            }
+            else
+            {
+                dtpOrderDate.Value = DateTime.Now;
+            }
+        }
+
+        private void BtnSave_Click(object sender, EventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(txtOrderNumber.Text))
+            {
+                MessageBox.Show("Введите номер заказа", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (orderId == null)
+            {
+                string sql = @"INSERT INTO Orders (OrderNumber, Status, PickupAddress, OrderDate, IssueDate)
+                               VALUES (@num, @stat, @addr, @orderDate, @issueDate)";
+                DatabaseHelper.ExecuteNonQuery(sql,
+                    new SqlParameter("@num", txtOrderNumber.Text),
+                    new SqlParameter("@stat", cmbStatus.SelectedItem.ToString()),
+                    new SqlParameter("@addr", txtPickupAddress.Text),
+                    new SqlParameter("@orderDate", dtpOrderDate.Value.ToString("yyyy-MM-dd")),
+                    new SqlParameter("@issueDate", dtpIssueDate.Value.ToString("yyyy-MM-dd")));
+            }
+            else
+            {
+                string sql = @"UPDATE Orders SET OrderNumber=@num, Status=@stat, PickupAddress=@addr, OrderDate=@orderDate, IssueDate=@issueDate
+                               WHERE OrderID=@id";
+                DatabaseHelper.ExecuteNonQuery(sql,
+                    new SqlParameter("@num", txtOrderNumber.Text),
+                    new SqlParameter("@stat", cmbStatus.SelectedItem.ToString()),
+                    new SqlParameter("@addr", txtPickupAddress.Text),
+                    new SqlParameter("@orderDate", dtpOrderDate.Value.ToString("yyyy-MM-dd")),
+                    new SqlParameter("@issueDate", dtpIssueDate.Value.ToString("yyyy-MM-dd")),
+                    new SqlParameter("@id", orderId));
+            }
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+}
+ProductEditForm.cs
+using System;
+using System.Data;
+using System.Data.SqlClient;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace ExamApp
+{
+    public class ProductEditForm : Form
+    {
+        private int? productId;
+        private TextBox txtName, txtDesc, txtUnit, txtSupplier;
+        private NumericUpDown numPrice, numStock, numDisc;
+        private ComboBox cmbCat, cmbMan;
+        private PictureBox pb;
+        private Button btnLoad, btnSave;
+        private string oldImagePath;
+
+        public ProductEditForm(int? id)
+        {
+            productId = id;
+            Text = id == null ? "Добавление товара" : "Редактирование товара";
+            Size = new Size(550, 600);
+            StartPosition = FormStartPosition.CenterParent;
+            LoadForm();
+        }
+
+        private void LoadForm()
+        {
+            // Категории
+            var cat = DatabaseHelper.ExecuteQuery("SELECT CategoryID, CategoryName FROM Categories");
+            cmbCat = new ComboBox
+            {
+                Location = new Point(150, 120),
+                Width = 250,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DisplayMember = "CategoryName",
+                ValueMember = "CategoryID",
+                DataSource = cat
+            };
+
+            // Производитель (выпадающий список)
+            var man = DatabaseHelper.ExecuteQuery("SELECT ManufacturerID, ManufacturerName FROM Manufacturers");
+            cmbMan = new ComboBox
+            {
+                Location = new Point(150, 90),
+                Width = 250,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DisplayMember = "ManufacturerName",
+                ValueMember = "ManufacturerID",
+                DataSource = man
+            };
+
+            txtName = new TextBox { Location = new Point(150, 30), Width = 250 };
+            txtDesc = new TextBox { Location = new Point(150, 60), Width = 250, Height = 60, Multiline = true };
+            txtUnit = new TextBox { Location = new Point(150, 180), Width = 250 };
+            txtSupplier = new TextBox { Location = new Point(150, 210), Width = 250 }; // поставщик – просто текст
+
+            numPrice = new NumericUpDown { Location = new Point(150, 240), Width = 250, DecimalPlaces = 2, Minimum = 0, Maximum = 1000000 };
+            numStock = new NumericUpDown { Location = new Point(150, 270), Width = 250, Minimum = 0, Maximum = 100000 };
+            numDisc = new NumericUpDown { Location = new Point(150, 300), Width = 250, DecimalPlaces = 2, Minimum = 0, Maximum = 100 };
+
+            pb = new PictureBox { Location = new Point(150, 330), Size = new Size(150, 100), BorderStyle = BorderStyle.FixedSingle, SizeMode = PictureBoxSizeMode.Zoom };
+            btnLoad = new Button { Text = "Загрузить фото", Location = new Point(310, 330), Size = new Size(100, 30) };
+            btnLoad.Click += BtnLoad_Click;
+
+            btnSave = new Button { Text = "Сохранить", Location = new Point(150, 450), Size = new Size(100, 35), BackColor = Config.AccentColor, ForeColor = Color.White };
+            btnSave.Click += BtnSave_Click;
+
+            // Добавляем элементы
+            this.Controls.AddRange(new Control[] {
+                new Label { Text = "Наименование:", Location = new Point(30, 33) },
+                new Label { Text = "Описание:", Location = new Point(30, 63) },
+                new Label { Text = "Производитель:", Location = new Point(30, 93) },
+                new Label { Text = "Категория:", Location = new Point(30, 123) },
+                new Label { Text = "Ед. изм.:", Location = new Point(30, 183) },
+                new Label { Text = "Поставщик:", Location = new Point(30, 213) },
+                new Label { Text = "Цена:", Location = new Point(30, 243) },
+                new Label { Text = "Кол-во:", Location = new Point(30, 273) },
+                new Label { Text = "Скидка %:", Location = new Point(30, 303) },
+                txtName, txtDesc, cmbMan, cmbCat, txtUnit, txtSupplier, numPrice, numStock, numDisc, pb, btnLoad, btnSave
+            });
+
+            if (productId.HasValue)
+            {
+                this.Controls.Add(new Label { Text = $"ID товара: {productId} (только чтение)", Location = new Point(30, 480), ForeColor = Color.Gray });
+                LoadProductData();
+            }
+            else
+            {
+                this.Controls.Add(new Label { Text = "Новый товар (ID присвоится автоматически)", Location = new Point(30, 480), ForeColor = Color.Gray });
+            }
+        }
+
+        private void LoadProductData()
+        {
+            var dt = DatabaseHelper.ExecuteQuery("SELECT * FROM Products WHERE ProductID=@id", new SqlParameter("@id", productId));
+            if (dt.Rows.Count == 0) return;
+            var row = dt.Rows[0];
+            txtName.Text = row["Name"].ToString();
+            txtDesc.Text = row["Description"].ToString();
+            cmbMan.SelectedValue = row["ManufacturerID"];
+            cmbCat.SelectedValue = row["CategoryID"];
+            txtUnit.Text = row["Unit"].ToString();
+            txtSupplier.Text = row["SupplierName"]?.ToString();
+            numPrice.Value = Convert.ToDecimal(row["Price"]);
+            numStock.Value = Convert.ToInt32(row["QuantityInStock"]);
+            numDisc.Value = Convert.ToDecimal(row["Discount"]);
+            oldImagePath = row["ImagePath"]?.ToString();
+            if (!string.IsNullOrEmpty(oldImagePath) && File.Exists(oldImagePath))
+                pb.Image = Image.FromFile(oldImagePath);
+        }
+
+        private void BtnLoad_Click(object sender, EventArgs e)
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Filter = "Image Files|*.jpg;*.png;*.jpeg";
+                if (ofd.ShowDialog() == DialogResult.OK)
+                    pb.Image = Image.FromFile(ofd.FileName);
+            }
+        }
+
+        private void BtnSave_Click(object sender, EventArgs e)
+        {
+            // Валидация
+            if (numPrice.Value < 0 || numStock.Value < 0)
+            {
+                MessageBox.Show("Цена и количество не могут быть отрицательными", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string imagePath = null;
+            if (pb.Image != null)
+            {
+                if (!Directory.Exists(Config.ImagesFolder))
+                    Directory.CreateDirectory(Config.ImagesFolder);
+                string fileName = Guid.NewGuid().ToString() + ".jpg";
+                imagePath = Path.Combine(Config.ImagesFolder, fileName);
+                using (var bmp = new Bitmap(pb.Image, new Size(300, 200)))
+                    bmp.Save(imagePath, System.Drawing.Imaging.ImageFormat.Jpeg);
+            }
+
+            if (productId == null) // Insert
+            {
+                string sql = @"INSERT INTO Products (Name, Description, ManufacturerID, Unit, SupplierName, Price, QuantityInStock, Discount, CategoryID, ImagePath)
+                               VALUES (@Name, @Desc, @ManID, @Unit, @Supplier, @Price, @Stock, @Disc, @Cat, @Img)";
+                DatabaseHelper.ExecuteNonQuery(sql,
+                    new SqlParameter("@Name", txtName.Text),
+                    new SqlParameter("@Desc", txtDesc.Text),
+                    new SqlParameter("@ManID", cmbMan.SelectedValue),
+                    new SqlParameter("@Unit", txtUnit.Text),
+                    new SqlParameter("@Supplier", txtSupplier.Text),
+                    new SqlParameter("@Price", numPrice.Value),
+                    new SqlParameter("@Stock", numStock.Value),
+                    new SqlParameter("@Disc", numDisc.Value),
+                    new SqlParameter("@Cat", cmbCat.SelectedValue),
+                    new SqlParameter("@Img", imagePath));
+            }
+            else // Update
+            {
+                string sql = @"UPDATE Products SET Name=@Name, Description=@Desc, ManufacturerID=@ManID, Unit=@Unit, SupplierName=@Supplier,
+                               Price=@Price, QuantityInStock=@Stock, Discount=@Disc, CategoryID=@Cat, ImagePath=@Img
+                               WHERE ProductID=@ID";
+                DatabaseHelper.ExecuteNonQuery(sql,
+                    new SqlParameter("@Name", txtName.Text),
+                    new SqlParameter("@Desc", txtDesc.Text),
+                    new SqlParameter("@ManID", cmbMan.SelectedValue),
+                    new SqlParameter("@Unit", txtUnit.Text),
+                    new SqlParameter("@Supplier", txtSupplier.Text),
+                    new SqlParameter("@Price", numPrice.Value),
+                    new SqlParameter("@Stock", numStock.Value),
+                    new SqlParameter("@Disc", numDisc.Value),
+                    new SqlParameter("@Cat", cmbCat.SelectedValue),
+                    new SqlParameter("@Img", imagePath),
+                    new SqlParameter("@ID", productId));
+                if (!string.IsNullOrEmpty(oldImagePath) && oldImagePath != imagePath && File.Exists(oldImagePath))
+                    File.Delete(oldImagePath);
+            }
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+}
+Program.cs
+using System;
+using System.Data.SqlClient;
+using System.Windows.Forms;
+
+namespace ExamApp
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            User currentUser = null;
+            using (var loginForm = new Form())
+            {
+                loginForm.Text = "Авторизация";
+                loginForm.Size = new System.Drawing.Size(350, 200);
+                loginForm.StartPosition = FormStartPosition.CenterScreen;
+                loginForm.FormBorderStyle = FormBorderStyle.FixedDialog;
+
+                var lblLogin = new Label { Text = "Логин:", Location = new System.Drawing.Point(30, 30), AutoSize = true };
+                var txtLogin = new TextBox { Location = new System.Drawing.Point(100, 27), Width = 200 };
+                var lblPass = new Label { Text = "Пароль:", Location = new System.Drawing.Point(30, 65), AutoSize = true };
+                var txtPass = new TextBox { Location = new System.Drawing.Point(100, 62), Width = 200, PasswordChar = '*' };
+                var btnLogin = new Button { Text = "Войти", Location = new System.Drawing.Point(100, 105), Size = new System.Drawing.Size(90, 30) };
+                var btnGuest = new Button { Text = "Гость", Location = new System.Drawing.Point(210, 105), Size = new System.Drawing.Size(90, 30) };
+
+                loginForm.Controls.Add(lblLogin);
+                loginForm.Controls.Add(txtLogin);
+                loginForm.Controls.Add(lblPass);
+                loginForm.Controls.Add(txtPass);
+                loginForm.Controls.Add(btnLogin);
+                loginForm.Controls.Add(btnGuest);
+
+                btnLogin.Click += (s, e) =>
+                {
+                    var dt = DatabaseHelper.ExecuteQuery("SELECT * FROM Users WHERE Login=@log AND Password=@pass",
+                        new SqlParameter("@log", txtLogin.Text),
+                        new SqlParameter("@pass", txtPass.Text));
+                    if (dt.Rows.Count == 1)
+                    {
+                        currentUser = new User
+                        {
+                            UserID = Convert.ToInt32(dt.Rows[0]["UserID"]),
+                            FullName = dt.Rows[0]["FullName"].ToString(),
+                            Login = txtLogin.Text,
+                            Role = dt.Rows[0]["Role"].ToString()
+                        };
+                        loginForm.Close();
+                    }
+                    else
+                        MessageBox.Show("Неверный логин или пароль", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                };
+                btnGuest.Click += (s, e) => { currentUser = new User { Role = "guest", FullName = "Гость" }; loginForm.Close(); };
+                Application.Run(loginForm);
+            }
+            if (currentUser != null)
+                Application.Run(new MainForm(currentUser));
+        }
+    }
+}

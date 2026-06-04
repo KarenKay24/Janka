@@ -1,0 +1,152 @@
+-- 1. Создаём базу данных (если не существует)
+IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'ExamDB')
+BEGIN
+    CREATE DATABASE ExamDB;
+END
+GO
+
+USE ExamDB;
+GO
+
+-- 2. Удаляем старые таблицы (для чистой установки)
+IF OBJECT_ID('OrderItems', 'U') IS NOT NULL DROP TABLE OrderItems;
+IF OBJECT_ID('Orders', 'U') IS NOT NULL DROP TABLE Orders;
+IF OBJECT_ID('Products', 'U') IS NOT NULL DROP TABLE Products;
+IF OBJECT_ID('Manufacturers', 'U') IS NOT NULL DROP TABLE Manufacturers;
+IF OBJECT_ID('Suppliers', 'U') IS NOT NULL DROP TABLE Suppliers;
+IF OBJECT_ID('Categories', 'U') IS NOT NULL DROP TABLE Categories;
+IF OBJECT_ID('Users', 'U') IS NOT NULL DROP TABLE Users;
+GO
+
+-- 3. Создание таблиц
+CREATE TABLE Users (
+    UserID INT IDENTITY(1,1) PRIMARY KEY,
+    FullName NVARCHAR(100) NOT NULL,
+    Login NVARCHAR(50) NOT NULL UNIQUE,
+    Password NVARCHAR(50) NOT NULL,
+    Role NVARCHAR(20) CHECK (Role IN ('guest','client','manager','admin'))
+);
+
+CREATE TABLE Categories (
+    CategoryID INT IDENTITY(1,1) PRIMARY KEY,
+    CategoryName NVARCHAR(100) NOT NULL
+);
+
+CREATE TABLE Suppliers (
+    SupplierID INT IDENTITY(1,1) PRIMARY KEY,
+    SupplierName NVARCHAR(100) NOT NULL
+);
+
+CREATE TABLE Manufacturers (
+    ManufacturerID INT IDENTITY(1,1) PRIMARY KEY,
+    ManufacturerName NVARCHAR(100) NOT NULL
+);
+
+CREATE TABLE Products (
+    ProductID INT IDENTITY(1,1) PRIMARY KEY,
+    Name NVARCHAR(200) NOT NULL,
+    Description NVARCHAR(MAX) NULL,
+    ManufacturerID INT NULL,
+    Unit NVARCHAR(20) NULL,
+    SupplierName NVARCHAR(100) NULL,          -- поставщик как текст (не внешний ключ)
+    Price DECIMAL(10,2) NOT NULL CHECK (Price >= 0),
+    QuantityInStock INT NOT NULL CHECK (QuantityInStock >= 0),
+    Discount DECIMAL(5,2) NOT NULL DEFAULT 0 CHECK (Discount >= 0 AND Discount <= 100),
+    CategoryID INT NULL,
+    ImagePath NVARCHAR(500) NULL,
+    FOREIGN KEY (ManufacturerID) REFERENCES Manufacturers(ManufacturerID),
+    FOREIGN KEY (CategoryID) REFERENCES Categories(CategoryID) ON DELETE SET NULL
+);
+
+CREATE TABLE Orders (
+    OrderID INT IDENTITY(1,1) PRIMARY KEY,
+    OrderNumber NVARCHAR(50) NOT NULL UNIQUE,
+    Status NVARCHAR(50) NOT NULL,
+    PickupAddress NVARCHAR(200) NULL,
+    OrderDate DATE NOT NULL,
+    IssueDate DATE NULL
+);
+
+CREATE TABLE OrderItems (
+    OrderID INT NOT NULL,
+    ProductID INT NOT NULL,
+    Quantity INT NOT NULL CHECK (Quantity > 0),
+    PRIMARY KEY (OrderID, ProductID),
+    FOREIGN KEY (OrderID) REFERENCES Orders(OrderID) ON DELETE CASCADE,
+    FOREIGN KEY (ProductID) REFERENCES Products(ProductID) ON DELETE NO ACTION
+);
+GO
+
+-- 4. Пользователи (из вашего файла, пароль для всех '123')
+SET IDENTITY_INSERT Users ON;
+INSERT INTO Users (UserID, FullName, Login, Password, Role) VALUES
+(1, 'Ворсин Петр Евгеньевич', '94d5ous@gmail.com', '123', 'admin'),
+(2, 'Старикова Елена Павловна', 'uth4iz@mail.com', '123', 'admin'),
+(3, 'Одинцов Серафим Артёмович', 'yzls62@outlook.com', '123', 'admin'),
+(4, 'Степанов Михаил Артёмович', '1diph5e@tutanota.com', '123', 'manager'),
+(5, 'Ворсин Петр Евгеньевич', 'tjde7c@yahoo.com', '123', 'manager'),
+(6, 'Старикова Елена Павловна', 'wpmrc3do@tutanota.com', '123', 'manager'),
+(7, 'Михайлюк Анна Вячеславовна', '5d4zbu@tutanota.com', '123', 'client'),
+(8, 'Ситдикова Елена Анатольевна', 'ptec8ym@yahoo.com', '123', 'client'),
+(9, 'Никифорова Весения Николаевна', '1qz4kw@mail.com', '123', 'client'),
+(10,'Сазонов Руслан Германович', '4np6se@mail.com', '123', 'client');
+SET IDENTITY_INSERT Users OFF;
+
+-- 5. Справочные данные
+INSERT INTO Categories (CategoryName) VALUES 
+    ('Строительные смеси'), 
+    ('Крепёж'), 
+    ('Инструмент'), 
+    ('Гипсокартон');
+INSERT INTO Manufacturers (ManufacturerName) VALUES 
+    ('Knauf'), 
+    ('Ceresit'), 
+    ('Bosch'), 
+    ('Волма');
+INSERT INTO Suppliers (SupplierName) VALUES 
+    ('СтройМаркет'), 
+    ('МегаСтрой'), 
+    ('ТД Строитель');
+
+-- 6. Товары (примеры, чтобы приложение не было пустым)
+INSERT INTO Products (Name, Description, ManufacturerID, Unit, SupplierName, Price, QuantityInStock, Discount, CategoryID) VALUES
+('Штукатурка Knauf Rotband', 'Гипсовая, 30 кг', 1, 'мешок', 'СтройМаркет', 450.00, 100, 15, 1),
+('Грунтовка Ceresit CT17', 'Универсальная, 10 л', 2, 'ведро', 'МегаСтрой', 580.00, 50, 10, 1),
+('Перфоратор Bosch GBH 2-28', 'Электроинструмент', 3, 'шт', 'ТД Строитель', 7500.00, 8, 20, 3),
+('Клей для плитки Ceresit CM11', '25 кг', 2, 'мешок', 'СтройМаркет', 520.00, 30, 12, 1),
+('Гипсокартон Knauf', '2500x1200x12.5 мм', 1, 'лист', 'МегаСтрой', 620.00, 0, 0, 4),
+('Дюбель-гвоздь 6x40', 'Упаковка 100 шт', NULL, 'уп', 'СтройМаркет', 120.00, 500, 0, 2),
+('Уровень 1 м', 'Алюминиевый', NULL, 'шт', 'ТД Строитель', 350.00, 45, 5, 3);
+
+-- 7. Заказы (с исправленными датами)
+INSERT INTO Orders (OrderNumber, Status, PickupAddress, OrderDate, IssueDate) VALUES
+('1', 'Завершен', '1', '2025-02-27', '2025-04-20'),
+('2', 'Завершен', '11', '2024-09-28', '2025-04-21'),
+('3', 'Завершен', '2', '2025-03-21', '2025-04-22'),
+('4', 'Завершен', '11', '2025-02-20', '2025-04-23'),
+('5', 'Завершен', '2', '2025-03-17', '2025-04-24'),
+('6', 'Завершен', '15', '2025-03-01', '2025-04-25'),
+('7', 'Завершен', '3', '2025-02-28', '2025-04-26'),
+('8', 'Новый', '19', '2025-03-31', '2025-04-27'),
+('9', 'Новый', '5', '2025-04-02', '2025-04-28'),
+('10','Новый', '19', '2025-04-03', '2025-04-29');
+
+-- 8. Содержимое заказов (связь с товарами)
+-- Для простоты используем первые 3 товара. На экзамене замените на реальные данные импорта.
+INSERT INTO OrderItems (OrderID, ProductID, Quantity) VALUES
+(1, 1, 2), (1, 2, 2),
+(2, 1, 1), (2, 2, 1),
+(3, 1, 10), (3, 2, 10),
+(4, 1, 5), (4, 2, 4),
+(5, 1, 2), (5, 2, 2),
+(6, 1, 1), (6, 2, 1),
+(7, 1, 10), (7, 2, 10),
+(8, 1, 5), (8, 2, 4),
+(9, 1, 5), (9, 2, 1),
+(10,1, 5), (10,2, 5);
+GO
+
+-- Проверка (выбери любую таблицу для просмотра)
+SELECT * FROM Users;
+SELECT * FROM Products;
+SELECT * FROM Orders;
